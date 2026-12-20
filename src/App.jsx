@@ -331,22 +331,60 @@ function CartPanel({ cart, total, hasOnRequest, onClose, onQty, onRemove }) {
   const [geo, setGeo] = useState("idle"); // idle | loading | ok | error
   const [errors, setErrors] = useState({});
 
+  // Once the browser has definitely failed we stop requiring the location:
+  // the customer sends the order, then sends the pin in the same WhatsApp chat.
+  const geoFailed = geo === "error";
+  const GEO_FAILED_NOTE =
+    "مقدرناش نجيب موقعك من المتصفح. ابعت الأوردر عادي، وبعدها ابعت اللوكيشن في نفس محادثة واتساب، والمطعم هيطلبه منك لو مش وصله.";
+
   const shareLocation = () => {
-    if (!navigator.geolocation) {
-      setGeo("error");
+    const fail = () => setGeo("error");
+
+    // Only bail on a definite "not secure"; older browsers leave this undefined.
+    if (window.isSecureContext === false) {
+      fail();
       return;
     }
+    if (!navigator.geolocation || !navigator.geolocation.getCurrentPosition) {
+      fail();
+      return;
+    }
+
     setGeo("loading");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { latitude, longitude } = pos.coords;
-        setLocation(`https://maps.google.com/?q=${latitude},${longitude}`);
-        setGeo("ok");
-        setErrors((e) => ({ ...e, location: undefined }));
-      },
-      () => setGeo("error"),
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
-    );
+
+    let done = false;
+    const ok = (pos) => {
+      if (done) return;
+      done = true;
+      const { latitude, longitude } = pos.coords;
+      setLocation(`https://maps.google.com/?q=${latitude},${longitude}`);
+      setGeo("ok");
+      setErrors((e) => ({ ...e, location: undefined }));
+    };
+
+    const ask = (highAccuracy, timeout, onFail) => {
+      navigator.geolocation.getCurrentPosition(ok, onFail, {
+        enableHighAccuracy: highAccuracy,
+        timeout,
+        maximumAge: highAccuracy ? 0 : 60000,
+      });
+    };
+
+    // Attempt 1: quick coarse fix, cached value allowed. iOS answers this at
+    // once; asking for a precise fix first is what hangs indoors.
+    ask(false, 8000, (err) => {
+      if (done) return;
+      // A real "no" from the customer is final: do not prompt a second time.
+      if (err && err.code === 1) {
+        fail();
+        return;
+      }
+      // Timed out or no fix: one more try, this time asking for precision.
+      ask(true, 12000, () => {
+        if (done) return;
+        fail();
+      });
+    });
   };
 
   const validate = () => {
@@ -354,7 +392,7 @@ function CartPanel({ cart, total, hasOnRequest, onClose, onQty, onRemove }) {
     if (name.trim().length < 3) e.name = "اكتب اسمك (3 حروف على الأقل)";
     const digits = phone.replace(/[^\d]/g, "");
     if (digits.length < 9) e.phone = "اكتب رقم تواصل صحيح";
-    if (location.trim().length < 4)
+    if (!geoFailed && location.trim().length < 4)
       e.location = "ابعت موقعك أو اكتب عنوانك بالتفصيل";
     setErrors(e);
     return Object.keys(e).length === 0;
@@ -366,7 +404,11 @@ function CartPanel({ cart, total, hasOnRequest, onClose, onQty, onRemove }) {
     lines.push("");
     lines.push(`الاسم: ${name.trim()}`);
     lines.push(`رقم التواصل: ${phone.trim()}`);
-    lines.push(`الموقع: ${location.trim()}`);
+    lines.push(
+      location.trim()
+        ? `الموقع: ${location.trim()}`
+        : "الموقع: هيتبعت في نفس المحادثة بعد الأوردر"
+    );
     lines.push("");
     lines.push("*الطلب:*");
     cart.forEach((l, i) => {
@@ -491,7 +533,7 @@ function CartPanel({ cart, total, hasOnRequest, onClose, onQty, onRemove }) {
 
               <div className="field">
                 <span>
-                  الموقع <b>*</b>
+                  الموقع {!geoFailed && <b>*</b>}
                 </span>
                 <button
                   type="button"
@@ -514,15 +556,14 @@ function CartPanel({ cart, total, hasOnRequest, onClose, onQty, onRemove }) {
                     if (e.target.value.trim().length >= 4)
                       setErrors((x) => ({ ...x, location: undefined }));
                   }}
-                  placeholder="أو الزق لينك الموقع من جوجل ماب، أو اكتب العنوان"
+                  placeholder={
+                    geoFailed
+                      ? "لو حابب، الزق لينك موقعك من جوجل ماب (اختياري)"
+                      : "أو الزق لينك الموقع من جوجل ماب، أو اكتب العنوان"
+                  }
                   dir="auto"
                 />
-                {geo === "error" && (
-                  <em className="err">
-                    مقدرناش نجيب موقعك. افتح جوجل ماب، دوس «مشاركة الموقع»،
-                    والصق اللينك فوق.
-                  </em>
-                )}
+                {geoFailed && <em className="err">{GEO_FAILED_NOTE}</em>}
                 {errors.location && <em className="err">{errors.location}</em>}
               </div>
 
